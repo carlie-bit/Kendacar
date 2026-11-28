@@ -1062,17 +1062,44 @@ function NavDropdown({ label, items, active, onPick, narrow }) {
           background: "#fff", borderRadius: 10, border: "1px solid #D9CFC2",
           boxShadow: "0 12px 30px rgba(40,25,10,0.22)", overflow: "hidden", padding: "4px 0",
         }}>
-          {items.map(it => (
-            <button key={it.id} onClick={() => { setOpen(false); onPick(it.id); }} style={{
+          {items.map(it => {
+            const body = (
+              <>
+                {it.label}
+                {it.hint && <span style={{ display: "block", fontSize: 11, color: "#9B8E80", fontWeight: 400, marginTop: 1 }}>{it.hint}</span>}
+              </>
+            );
+            const base = {
               display: "block", width: "100%", textAlign: "left", background: active === it.id ? "#F0FAFA" : "none",
               border: "none", cursor: "pointer", padding: "9px 14px",
               fontFamily: "'Nunito Sans', sans-serif", fontSize: 13,
               fontWeight: active === it.id ? 700 : 400, color: active === it.id ? TEAL : INK,
-            }}>
-              {it.label}
-              {it.hint && <span style={{ display: "block", fontSize: 11, color: "#9B8E80", fontWeight: 400, marginTop: 1 }}>{it.hint}</span>}
-            </button>
-          ))}
+            };
+            // An item with a href leaves the app entirely — Drive, in a new tab.
+            // It stays an anchor rather than a scripted window.open so it behaves
+            // like a link: middle-click, copy address, open in background.
+            if (it.href) {
+              return (
+                <a key={it.id} href={it.href} target="_blank" rel="noopener noreferrer"
+                  onClick={() => setOpen(false)}
+                  style={{ ...base, textDecoration: "none", boxSizing: "border-box" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    {it.label}
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
+                      strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.5 }}>
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><path d="M15 3h6v6" /><path d="M10 14L21 3" />
+                    </svg>
+                  </span>
+                  {it.hint && <span style={{ display: "block", fontSize: 11, color: "#9B8E80", fontWeight: 400, marginTop: 1 }}>{it.hint}</span>}
+                </a>
+              );
+            }
+            return (
+              <button key={it.id} onClick={() => { setOpen(false); onPick(it.id); }} style={base}>
+                {body}
+              </button>
+            );
+          })}
         </div>
       )}
     </span>
@@ -1080,6 +1107,7 @@ function NavDropdown({ label, items, active, onPick, narrow }) {
 }
 
 function NavBar({ view, setView, narrow, signedIn, pending }) {
+  const { session, setSession } = useAuth();
   const items = [
     { id: "pulse",         label: "Pulse" },
     { id: "investments",   label: "Investments" },
@@ -1091,10 +1119,26 @@ function NavBar({ view, setView, narrow, signedIn, pending }) {
   // Trustees get the submissions queue as a first-class tab, with a count of what's waiting.
   if (signedIn) items.push({ id: "queue", label: "Review", badge: pending });
   const active = view === "grantee-detail" ? "grantees" : view;
-  const governance = [
-    { id: "governance-agendas", label: "Agendas", hint: "What each meeting will cover" },
-    { id: "governance-minutes", label: "Minutes", hint: "What each meeting decided" },
-  ];
+  // The years come from the database rather than the code so that next January
+  // is a row someone adds, not a deploy someone has to ask for.
+  const [govYears, setGovYears] = useState([]);
+  const loadGovYears = async () => {
+    try { setGovYears(await authedGet(session, setSession, "governance_years?select=year,url,note&order=year.desc")); }
+    catch { setGovYears([]); }   // the menu simply won't list any years
+  };
+  useEffect(() => {
+    loadGovYears();
+    // The manage page fires this after a save so the menu updates without a reload.
+    const again = () => loadGovYears();
+    window.addEventListener("kendacar:governance-years", again);
+    return () => window.removeEventListener("kendacar:governance-years", again);
+    /* eslint-disable-next-line */
+  }, []);
+
+  const governance = govYears.map(y => ({
+    id: "gov-" + y.year, label: String(y.year), hint: y.note || null, href: y.url,
+  }));
+  if (signedIn) governance.push({ id: "governance", label: "Manage folders\u2026", hint: "Add a year, or change where one points" });
   return (
     <div style={{ background: TEAL, color: "#fff", position: "sticky", top: 0, zIndex: 50, boxShadow: "0 2px 8px rgba(0,0,0,0.12)" }}>
       <div style={{ maxWidth: 1140, margin: "0 auto", padding: narrow ? "0 16px" : "0 40px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
@@ -1115,7 +1159,8 @@ function NavBar({ view, setView, narrow, signedIn, pending }) {
               )}
             </button>
           ))}
-          <NavDropdown label="Governance" items={governance} active={active} onPick={setView} narrow={narrow} />
+          {governance.length > 0 &&
+            <NavDropdown label="Governance" items={governance} active={active} onPick={setView} narrow={narrow} />}
           <a href={DRIVE_URL} target="_blank" rel="noopener noreferrer" title="Open the Kendacar Google Drive" style={{
             display: "inline-flex", alignItems: "center", gap: 5, textDecoration: "none",
             color: "#BFE0DE", fontFamily: "'Nunito Sans', sans-serif", fontWeight: 400,
@@ -5271,106 +5316,64 @@ function TxnRow({ r, narrow, first, readOnly, onSave }) {
 
 
 // =============================================================================
-//  GOVERNANCE — board meetings, their agendas and their minutes
+//  GOVERNANCE — the Drive folder holding each year's agendas and minutes
 // =============================================================================
 
-const MEETING_KINDS = [
-  { id: "regular", label: "Regular" },
-  { id: "annual",  label: "Annual" },
-  { id: "special", label: "Special" },
-];
-const meetingLabel = m => m.title || (MEETING_KINDS.find(k => k.id === m.kind) || {}).label + " meeting";
+// Drive already holds the meetings, a folder per year. All the dashboard keeps
+// is the year and where it points, so the menu can go straight there. An index
+// of individual meetings was the first design and it was the wrong one: it would
+// have been a second record of the same papers, and the copy nobody updates is
+// always the copy everybody reads.
 
-// A paper is either filed or it isn't, and a blank cell says so more clearly than
-// an empty space does — an agenda nobody has written yet is the thing worth seeing.
-function PaperLink({ url, what, onAdd }) {
-  if (url) {
-    return (
-      <a href={url} target="_blank" rel="noopener noreferrer" style={{
-        display: "inline-flex", alignItems: "center", gap: 5, color: TEAL,
-        fontWeight: 700, fontSize: 12.5, textDecoration: "none", fontFamily: FONT_BODY,
-      }}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
-        Open
-      </a>
-    );
-  }
-  return onAdd
-    ? <button onClick={onAdd} style={{ ...subAction(false), color: CORAL, fontWeight: 700 }}>add {what}</button>
-    : <span style={{ fontSize: 11.5, color: "#C8BBA8" }}>not filed</span>;
-}
-
-function MeetingEditRow({ row, onDone, onSaved }) {
+function GovYearEditRow({ row, years, onDone, onSaved }) {
   const { session, setSession } = useAuth();
-  const [date, setDate] = useState(row?.meeting_date ?? todayISO());
-  const [title, setTitle] = useState(row?.title ?? "");
-  const [kind, setKind] = useState(row?.kind ?? "regular");
-  const [agenda, setAgenda] = useState(row?.agenda_url ?? "");
-  const [minutes, setMinutes] = useState(row?.minutes_url ?? "");
+  const isNew = row == null;
+  const [year, setYear] = useState(row?.year ?? new Date().getFullYear());
+  const [url, setUrl] = useState(row?.url ?? "");
   const [note, setNote] = useState(row?.note ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  // A link that isn't a link will look fine in the box and fail in front of the
-  // whole board, so it is checked before it is stored.
-  const badLink = v => v.trim() && !/^https?:\/\//i.test(v.trim());
-
   async function save() {
-    if (!date) { setErr("A meeting needs a date."); return; }
-    if (badLink(agenda) || badLink(minutes)) { setErr("Links need to start with https://"); return; }
+    const y = Number(year);
+    if (!y || y < 1990 || y > 2100) { setErr("That doesn\u2019t look like a year."); return; }
+    // A link that isn\u2019t a link looks fine in the box and fails in front of the
+    // whole board, so it is checked before it is stored.
+    if (!/^https?:\/\//i.test(url.trim())) { setErr("The folder link needs to start with https://"); return; }
+    if (isNew && years.some(r => Number(r.year) === y)) { setErr(y + " is already on the menu."); return; }
     setBusy(true); setErr("");
-    const payload = {
-      meeting_date: date, kind,
-      title: title.trim() || null,
-      agenda_url: agenda.trim() || null,
-      minutes_url: minutes.trim() || null,
-      note: note.trim() || null,
-    };
+    const payload = { year: y, url: url.trim(), note: note.trim() || null };
     try {
-      if (row?.id != null) await authedWrite(session, setSession, "PATCH", "board_meetings?id=eq." + row.id, payload);
-      else await authedWrite(session, setSession, "POST", "board_meetings", payload);
+      if (isNew) await authedWrite(session, setSession, "POST", "governance_years", payload);
+      else await authedWrite(session, setSession, "PATCH", "governance_years?year=eq." + row.year, payload);
       await onSaved(); onDone();
     } catch (e) { setErr(e.message); setBusy(false); }
   }
   async function remove() {
-    if (!window.confirm("Delete this meeting? The agenda and minutes themselves stay in Drive.")) return;
+    if (!window.confirm("Take " + row.year + " off the Governance menu? The Drive folder itself is untouched.")) return;
     setBusy(true); setErr("");
-    try { await authedWrite(session, setSession, "DELETE", "board_meetings?id=eq." + row.id); await onSaved(); onDone(); }
+    try { await authedWrite(session, setSession, "DELETE", "governance_years?year=eq." + row.year); await onSaved(); onDone(); }
     catch (e) { setErr(e.message); setBusy(false); }
   }
 
   return (
     <tr style={{ background: "#F0FAFA", borderBottom: "1px solid #EFE7DD" }}>
-      <td colSpan={5} style={{ padding: "14px 16px" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10, marginBottom: 10 }}>
-          <GiftFieldLabel label="Meeting date">
-            <EdInput type="date" value={date} onChange={setDate} />
+      <td colSpan={4} style={{ padding: "14px 16px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 10 }}>
+          <GiftFieldLabel label="Year">
+            <EdInput type="number" value={year} onChange={setYear} placeholder="2026" />
           </GiftFieldLabel>
-          <GiftFieldLabel label="Kind">
-            <select value={kind} onChange={e => setKind(e.target.value)} style={{ ...inputStyle, fontFamily: FONT_BODY, cursor: "pointer" }}>
-              {MEETING_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
-            </select>
-          </GiftFieldLabel>
-          <GiftFieldLabel label="Title" hint="optional">
-            <EdInput value={title} onChange={setTitle} placeholder="e.g. Autumn grant cycle" />
+          <GiftFieldLabel label="Drive folder" hint="open that year\u2019s folder in Drive and copy the address bar">
+            <EdInput value={url} onChange={setUrl} placeholder="https://drive.google.com/drive/folders/..." />
           </GiftFieldLabel>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
-          <GiftFieldLabel label="Agenda link" hint="paste the Drive link">
-            <EdInput value={agenda} onChange={setAgenda} placeholder="https://docs.google.com/..." />
-          </GiftFieldLabel>
-          <GiftFieldLabel label="Minutes link" hint="paste the Drive link">
-            <EdInput value={minutes} onChange={setMinutes} placeholder="https://docs.google.com/..." />
-          </GiftFieldLabel>
-        </div>
-        <GiftFieldLabel label="Note" hint="optional">
-          <EdInput value={note} onChange={setNote} placeholder="Anything worth remembering about this meeting" />
+        <GiftFieldLabel label="Note" hint="optional \u2014 shows under the year in the menu">
+          <EdInput value={note} onChange={setNote} placeholder="e.g. includes the annual meeting packet" />
         </GiftFieldLabel>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <MiniButton kind="save" onClick={save} disabled={busy}>{busy ? "\u2026" : "Save"}</MiniButton>
           <MiniButton kind="cancel" onClick={onDone} disabled={busy}>Cancel</MiniButton>
-          {row?.id != null && <MiniButton kind="delete" onClick={remove} disabled={busy}>Delete</MiniButton>}
+          {!isNew && <MiniButton kind="delete" onClick={remove} disabled={busy}>Remove</MiniButton>}
         </div>
         {err && <div style={{ color: "#B5451B", fontSize: 11.5, marginTop: 6 }}>{err}</div>}
       </td>
@@ -5378,108 +5381,90 @@ function MeetingEditRow({ row, onDone, onSaved }) {
   );
 }
 
-// The two nav entries land here, on the same list of meetings, with the column
-// they asked for leading. Nothing is filtered away: a meeting whose minutes have
-// not been written is exactly the row worth looking at.
-function GovernanceView({ narrow, focus, setView }) {
+// Reached from the foot of the Governance menu, and only by trustees \u2014 everyone
+// else never needs this page, because their menu goes straight to Drive.
+function GovernanceView({ narrow }) {
   const { session, setSession, signedIn } = useAuth();
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState("");
-  const [editId, setEditId] = useState(null);
+  const [editYear, setEditYear] = useState(null);
 
   const load = async () => {
     try {
-      setRows(await authedGet(session, setSession, "board_meetings?select=id,meeting_date,title,kind,agenda_url,minutes_url,note&order=meeting_date.desc"));
+      setRows(await authedGet(session, setSession, "governance_years?select=year,url,note&order=year.desc"));
       setErr("");
     } catch (e) { setErr(e.message); setRows([]); }
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
-  const minutesFirst = focus === "minutes";
+  // Tell the nav to re-read, so a year added here appears in the menu at once.
+  const saved = async () => { await load(); window.dispatchEvent(new Event("kendacar:governance-years")); };
+
   const list = rows || [];
-  const missing = list.filter(m => (minutesFirst ? !m.minutes_url : !m.agenda_url));
-  const cols = minutesFirst ? ["Minutes", "Agenda"] : ["Agenda", "Minutes"];
 
   return (
     <div style={{ maxWidth: 1140, margin: "0 auto", padding: narrow ? "28px 16px" : "36px 40px" }}>
       <SectionTitle
         title="Governance"
-        sub={minutesFirst
-          ? "What each board meeting decided, and where the record of it lives."
-          : "What each board meeting is set to cover, and where the paper lives."} />
-
-      <div style={{ display: "flex", gap: 4, marginBottom: 20, background: "#FBF4EC", border: "1px solid " + LINE, borderRadius: 10, padding: 3, width: "fit-content" }}>
-        {[["governance-agendas", "Agendas"], ["governance-minutes", "Minutes"]].map(([id, lbl]) => {
-          const on = (id === "governance-minutes") === minutesFirst;
-          return (
-            <button key={id} onClick={() => setView(id)} style={{
-              border: "none", cursor: "pointer", borderRadius: 8, padding: "7px 16px",
-              fontFamily: FONT_BODY, fontSize: 13, fontWeight: 700,
-              background: on ? "#fff" : "transparent", color: on ? TEAL : "#7C8C8A",
-              boxShadow: on ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-            }}>{lbl}</button>
-          );
-        })}
-      </div>
+        sub="Which Drive folder each year\u2019s agendas and minutes live in." />
 
       {err && <div style={{ color: "#B5451B", fontSize: 13, marginBottom: 14 }}>{err}</div>}
 
       <Card style={{ overflow: "hidden" }}>
         <div style={{ padding: "16px 20px", borderBottom: "1px solid #F3ECE3", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 18 }}>Board Meetings</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 18 }}>Years on the menu</div>
             {rows && (
-              <div style={{ fontSize: 12, color: missing.length ? CORAL : "#7C8C8A", marginTop: 3 }}>
-                {list.length === 0 ? "No meetings recorded yet."
-                  : missing.length === 0 ? "Every meeting has its " + cols[0].toLowerCase() + " on file."
-                  : missing.length + " of " + list.length + " meeting" + (list.length === 1 ? "" : "s") + " " + (missing.length === 1 ? "has" : "have") + " no " + cols[0].toLowerCase() + " filed."}
+              <div style={{ fontSize: 12, color: "#7C8C8A", marginTop: 3 }}>
+                {list.length === 0
+                  ? "None yet \u2014 the Governance menu stays hidden until a year is added."
+                  : list.length + " year" + (list.length === 1 ? "" : "s") + ", newest first, exactly as the menu shows them."}
               </div>
             )}
           </div>
           {signedIn && (
-            <MiniButton kind="edit" onClick={() => setEditId(editId === "new" ? null : "new")}>
-              {editId === "new" ? "Close" : "+ Add meeting"}
+            <MiniButton kind="edit" onClick={() => setEditYear(editYear === "new" ? null : "new")}>
+              {editYear === "new" ? "Close" : "+ Add a year"}
             </MiniButton>
           )}
         </div>
 
         {rows === null ? (
-          <div style={{ padding: "28px 20px", color: "#7C8C8A", fontSize: 13 }}>Loading the board record\u2026</div>
+          <div style={{ padding: "28px 20px", color: "#7C8C8A", fontSize: 13 }}>Loading\u2026</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: signedIn ? 620 : 520 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: signedIn ? 560 : 440 }}>
               <thead>
                 <tr style={{ background: "#FFF8F2" }}>
-                  {["Date", "Meeting", cols[0], cols[1]].concat(signedIn ? ["Edit"] : []).map(h => (
+                  {["Year", "Folder", "Note"].concat(signedIn ? ["Edit"] : []).map(h => (
                     <th key={h} style={{ padding: "10px 16px", textAlign: "left", fontFamily: FONT_DISPLAY, fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: "#7C8C8A" }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {signedIn && editId === "new" && <MeetingEditRow row={null} onDone={() => setEditId(null)} onSaved={load} />}
-                {list.length === 0 && editId !== "new" && (
-                  <tr><td colSpan={signedIn ? 5 : 4} style={{ padding: "26px 16px", color: "#7C8C8A", fontSize: 13 }}>
-                    Nothing here yet.{signedIn ? " Add a meeting and paste the Drive links to its agenda and minutes." : " A trustee needs to add the first meeting."}
+                {signedIn && editYear === "new" && <GovYearEditRow row={null} years={list} onDone={() => setEditYear(null)} onSaved={saved} />}
+                {list.length === 0 && editYear !== "new" && (
+                  <tr><td colSpan={signedIn ? 4 : 3} style={{ padding: "26px 16px", color: "#7C8C8A", fontSize: 13 }}>
+                    Nothing here yet.{signedIn ? " Add a year and paste the link to its Drive folder." : " A trustee needs to add the first year."}
                   </td></tr>
                 )}
-                {list.map((m, i) => editId === m.id ? (
-                  <MeetingEditRow key={"e" + m.id} row={m} onDone={() => setEditId(null)} onSaved={load} />
+                {list.map((y, i) => editYear === y.year ? (
+                  <GovYearEditRow key={"e" + y.year} row={y} years={list} onDone={() => setEditYear(null)} onSaved={saved} />
                 ) : (
-                  <tr key={m.id} style={{ borderBottom: "1px solid #F3ECE3", background: i % 2 === 0 ? "#fff" : "#FCF7F1" }}>
-                    <td style={{ padding: "10px 16px", color: "#5E6E6C", whiteSpace: "nowrap" }}>{fmtCheckDate(m.meeting_date)}</td>
+                  <tr key={y.year} style={{ borderBottom: "1px solid #F3ECE3", background: i % 2 === 0 ? "#fff" : "#FCF7F1" }}>
+                    <td style={{ padding: "10px 16px", fontWeight: 700, color: TEAL, whiteSpace: "nowrap" }}>{y.year}</td>
                     <td style={{ padding: "10px 16px" }}>
-                      <span style={{ fontWeight: 500 }}>{meetingLabel(m)}</span>
-                      {m.note && <span style={{ display: "block", fontSize: 11.5, color: "#9B8E80", marginTop: 2 }}>{m.note}</span>}
+                      <a href={y.url} target="_blank" rel="noopener noreferrer" style={{
+                        display: "inline-flex", alignItems: "center", gap: 5, color: TEAL,
+                        fontWeight: 700, fontSize: 12.5, textDecoration: "none", fontFamily: FONT_BODY,
+                      }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                          strokeLinecap="round" strokeLinejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><path d="M15 3h6v6" /><path d="M10 14L21 3" /></svg>
+                        Open in Drive
+                      </a>
                     </td>
-                    <td style={{ padding: "10px 16px" }}>
-                      <PaperLink url={minutesFirst ? m.minutes_url : m.agenda_url} what={cols[0].toLowerCase()}
-                        onAdd={signedIn ? () => setEditId(m.id) : null} />
-                    </td>
-                    <td style={{ padding: "10px 16px" }}>
-                      <PaperLink url={minutesFirst ? m.agenda_url : m.minutes_url} what={cols[1].toLowerCase()}
-                        onAdd={signedIn ? () => setEditId(m.id) : null} />
-                    </td>
-                    {signedIn && <td style={{ padding: "10px 16px" }}><MiniButton kind="edit" onClick={() => setEditId(m.id)}>Edit</MiniButton></td>}
+                    <td style={{ padding: "10px 16px", color: "#9B8E80", fontSize: 12 }}>{y.note || "\u2014"}</td>
+                    {signedIn && <td style={{ padding: "10px 16px" }}><MiniButton kind="edit" onClick={() => setEditYear(y.year)}>Edit</MiniButton></td>}
                   </tr>
                 ))}
               </tbody>
@@ -5489,8 +5474,9 @@ function GovernanceView({ narrow, focus, setView }) {
       </Card>
 
       <div style={{ fontSize: 11.5, color: "#9B8E80", marginTop: 14, fontFamily: FONT_BODY, lineHeight: 1.5 }}>
-        The agendas and minutes themselves stay in Google Drive \u2014 this page keeps the index, so nobody has to
-        go hunting through folders. Only signed-in family and advisors can see it.
+        A link only opens for someone Drive already lets in. If the family and the advisors can\u2019t open these
+        folders in Drive, they won\u2019t be able to open them from here either \u2014 share the folder once in Drive and
+        every document inside it is covered.
       </div>
     </div>
   );
@@ -5499,12 +5485,12 @@ function GovernanceView({ narrow, focus, setView }) {
 const VIEW_PATHS = {
   pulse: "/", investments: "/investments", grants: "/grants", contributions: "/contributions",
   grantees: "/grantees", transactions: "/transactions", queue: "/review", "request-grant": "/recommend-grant", contribute: "/contribute", access: "/access",
-  "governance-agendas": "/governance/agendas", "governance-minutes": "/governance/minutes",
+  governance: "/governance",
 };
 const VIEW_TITLES = {
   investments: "Investments", grants: "Grants Made", contributions: "Contributions", grantees: "Grantees", transactions: "Transactions",
   queue: "Review", "request-grant": "Recommend a Grant", contribute: "Make a Contribution", access: "Access",
-  "governance-agendas": "Agendas", "governance-minutes": "Minutes",
+  governance: "Governance",
 };
 const LEGACY_HASHES = { "#request-grant": "request-grant", "#contribute": "contribute", "#review": "queue", "#queue": "queue" };
 const orgSlug = org => String(org || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -5515,7 +5501,7 @@ function routeFromLocation() {
   const parts = window.location.pathname.split("/").filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   if (parts[0] === "grantees" && parts[1]) return { view: "grantee-detail", slug: orgSlug(parts[1]) };
   if (parts[0] === "request-grant") return { view: "request-grant", slug: null };
-  if (parts[0] === "governance") return { view: parts[1] === "minutes" ? "governance-minutes" : "governance-agendas", slug: null };
+  if (parts[0] === "governance") return { view: "governance", slug: null };
   const view = Object.keys(VIEW_PATHS).find(v => VIEW_PATHS[v] === "/" + (parts[0] || ""));
   return { view: view || "pulse", slug: null };
 }
@@ -5683,8 +5669,7 @@ export default function App() {
             {current === "contributions"  && <ContributionsView narrow={narrow} />}
             {current === "grantees"       && <GranteesDirectory goGrantee={goGrantee} narrow={narrow} />}
             {current === "transactions"   && <TransactionsView narrow={narrow} />}
-            {(current === "governance-agendas" || current === "governance-minutes") &&
-              <GovernanceView narrow={narrow} focus={current === "governance-minutes" ? "minutes" : "agendas"} setView={nav} />}
+            {current === "governance"     && <GovernanceView narrow={narrow} />}
             {current === "grantee-detail" && <GranteeDetail org={detailOrg} setView={nav} goGrantee={goGrantee} narrow={narrow} />}
             {current === "request-grant"  && <RequestGrantForm narrow={narrow} setView={nav} />}
             {current === "contribute"     && <ContributionForm narrow={narrow} setView={nav} />}
