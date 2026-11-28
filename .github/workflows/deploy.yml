@@ -7,11 +7,17 @@ permissions:
   contents: read
   pages: write
   id-token: write
+# One deploy at a time. A second push while the first is mid-flight would
+# otherwise race it to the same Pages environment.
+concurrency:
+  group: pages
+  cancel-in-progress: false
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # Build and deploy are separate jobs on purpose. Run together, the deploy
+  # step asked GitHub for the artifact a fifth of a second after the upload
+  # finished and was told there were none — the upload had not been indexed
+  # yet. The job boundary makes the artifact a dependency rather than a hope.
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,5 +29,12 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
