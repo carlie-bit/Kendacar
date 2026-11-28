@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, createContext, useContext, Fragment } from "react";
+import { createPortal } from "react-dom";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, Legend, LineChart, Line, CartesianGrid, Area, AreaChart
@@ -328,6 +329,35 @@ function attIsImage(a) {
 const attUrl = a => (typeof a === "string" ? a : a.url);
 const attName = a => (typeof a === "string" ? a.split("/").pop() : (a.name || a.url.split("/").pop()));
 
+// Two incomplete records of the same money. The yearly ledger figure is typed in
+// by hand, so it goes stale the moment another gift lands — 2026 sat at its June
+// entry of $602,223 while two later gifts went uncounted. The itemised gifts are
+// patchy the other way: 2023 has one gift on file against a year that was larger
+// than it. Neither can honestly be less than the other's evidence, so a year is
+// worth at least both, and whichever record is behind is named on the page rather
+// than quietly dropped. Years from before gifts were itemised keep the only number
+// they have ever had.
+function reconcileDonations(rows, giftRows) {
+  const itemised = {}, ledgerRows = {};
+  (giftRows || []).forEach(g => {
+    const y = Number(String(g.giftDate || "").slice(0, 4));
+    if (y) itemised[y] = Math.round(((itemised[y] || 0) + g.amount) * 100) / 100;
+  });
+  (rows || []).forEach(d => { const y = Number(d.year); ledgerRows[y] = (ledgerRows[y] || 0) + 1; });
+  return (rows || []).map(d => {
+    const year = Number(d.year);
+    const ledger = Number(d.amount);
+    // Only a year with a single ledger row can be matched against its gifts — split
+    // a year between two donors and there is no telling which gift belongs to which.
+    const gifts = ledgerRows[year] === 1 ? itemised[year] : undefined;
+    return {
+      id: d.id, year, donor: d.donor, ledgerAmount: ledger,
+      giftTotal: gifts == null ? null : gifts,
+      amount: gifts == null ? ledger : Math.max(ledger, gifts),
+    };
+  });
+}
+
 // ---- auth context ----
 const AuthContext = createContext(null);
 const useAuth = () => useContext(AuthContext);
@@ -371,20 +401,22 @@ async function fetchLiveData(get) {
   });
   const docMap = {};
   (gdocs || []).forEach(d => { (docMap[d.org] = docMap[d.org] || []).push(d); });
+  // Shaped ahead of the ledger below, which is reconciled against these.
+  const giftRows = (gifts || []).map(g => ({
+    id: g.id, giftDate: g.gift_date, donor: g.donor, donorFormal: g.donor_formal,
+    donorGreeting: g.donor_greeting, donorAddress: g.donor_address,
+    amount: Number(g.amount), giftType: g.gift_type,
+    securities: Array.isArray(g.securities) ? g.securities : [],
+    note: g.note, receiptDate: g.receipt_date,
+  }));
   return {
     grants: grants.map(g => ({
       id: g.id, year: Number(g.year), org: g.org, amount: Number(g.amount),
       category: g.category || "Community & Social Services",
       checkNumber: g.check_number || null, checkDate: g.check_date || null,
     })),
-    donations: donations.map(d => ({ id: d.id, year: Number(d.year), donor: d.donor, amount: Number(d.amount) })),
-    contributionGifts: (gifts || []).map(g => ({
-      id: g.id, giftDate: g.gift_date, donor: g.donor, donorFormal: g.donor_formal,
-      donorGreeting: g.donor_greeting, donorAddress: g.donor_address,
-      amount: Number(g.amount), giftType: g.gift_type,
-      securities: Array.isArray(g.securities) ? g.securities : [],
-      note: g.note, receiptDate: g.receipt_date,
-    })),
+    donations: reconcileDonations(donations, giftRows),
+    contributionGifts: giftRows,
     investments: {
       asOf: setMap.as_of || "",
       source: setMap.investment_source || "",
@@ -713,7 +745,11 @@ function DonationEditRow({ row, onDone }) {
   const { refresh } = useData();
   const [year, setYear] = useState(row?.year ?? new Date().getFullYear());
   const [donor, setDonor] = useState(row?.donor ?? "");
-  const [amount, setAmount] = useState(row?.amount ?? "");
+  // This box writes straight to the donations row, so it has to edit the figure
+  // that row actually holds. The amount on display is now the gifts' sum, and
+  // prefilling from that would overwrite the hand-typed yearly figure the moment
+  // anyone opened Edit and pressed Save.
+  const [amount, setAmount] = useState(row?.ledgerAmount ?? row?.amount ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -740,7 +776,14 @@ function DonationEditRow({ row, onDone }) {
     <tr style={{ background: "#F0FAFA", borderBottom: "1px solid #EFE7DD" }}>
       <td style={{ padding: "8px 12px" }}><EdInput type="number" value={year} onChange={setYear} /></td>
       <td style={{ padding: "8px 12px" }}><EdInput value={donor} onChange={setDonor} placeholder="Donor" /></td>
-      <td style={{ padding: "8px 12px" }}><EdInput type="number" value={amount} onChange={setAmount} placeholder="Amount" /></td>
+      <td style={{ padding: "8px 12px" }}>
+        <EdInput type="number" value={amount} onChange={setAmount} placeholder="Amount" />
+        {row && row.giftTotal != null && Math.round((row.giftTotal - row.ledgerAmount) * 100) !== 0 && (
+          <div style={{ fontSize: 10.5, color: "#9B8E80", marginTop: 3, lineHeight: 1.35, maxWidth: 150 }}>
+            This is the yearly figure. The gifts on file come to {fmt(row.giftTotal)}.
+          </div>
+        )}
+      </td>
       <td style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <MiniButton kind="save" onClick={save} disabled={busy}>{busy ? "…" : "Save"}</MiniButton>
@@ -983,6 +1026,59 @@ function NoticeScreen({ title, body, children }) {
 //  NAV BAR
 // =============================================================================
 
+// A nav item that opens onto two or three places rather than one. Written to be
+// reused: the giving pages want the same treatment.
+function NavDropdown({ label, items, active, onPick, narrow }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef(null);
+  const isActive = items.some(i => i.id === active);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = e => { if (wrap.current && !wrap.current.contains(e.target)) setOpen(false); };
+    const esc = e => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away, true);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc); };
+  }, [open]);
+
+  return (
+    <span ref={wrap} style={{ position: "relative", display: "inline-flex" }}>
+      <button onClick={() => setOpen(o => !o)} aria-haspopup="true" aria-expanded={open} style={{
+        background: isActive || open ? "rgba(255,255,255,0.16)" : "none",
+        border: "none", color: isActive ? "#fff" : "#BFE0DE",
+        fontFamily: "'Nunito Sans', sans-serif", fontWeight: isActive ? 600 : 400,
+        fontSize: 13, padding: narrow ? "10px 9px" : "10px 14px", borderRadius: 6, cursor: "pointer",
+        display: "inline-flex", alignItems: "center", gap: 5,
+      }}>
+        {label}
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5"
+          strokeLinecap="round" strokeLinejoin="round"
+          style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .14s" }}><path d="M6 9l6 6 6-6" /></svg>
+      </button>
+      {open && (
+        <div style={{
+          position: "absolute", top: "100%", left: 0, minWidth: 190, zIndex: 70,
+          background: "#fff", borderRadius: 10, border: "1px solid #D9CFC2",
+          boxShadow: "0 12px 30px rgba(40,25,10,0.22)", overflow: "hidden", padding: "4px 0",
+        }}>
+          {items.map(it => (
+            <button key={it.id} onClick={() => { setOpen(false); onPick(it.id); }} style={{
+              display: "block", width: "100%", textAlign: "left", background: active === it.id ? "#F0FAFA" : "none",
+              border: "none", cursor: "pointer", padding: "9px 14px",
+              fontFamily: "'Nunito Sans', sans-serif", fontSize: 13,
+              fontWeight: active === it.id ? 700 : 400, color: active === it.id ? TEAL : INK,
+            }}>
+              {it.label}
+              {it.hint && <span style={{ display: "block", fontSize: 11, color: "#9B8E80", fontWeight: 400, marginTop: 1 }}>{it.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function NavBar({ view, setView, narrow, signedIn, pending }) {
   const items = [
     { id: "pulse",         label: "Pulse" },
@@ -995,6 +1091,10 @@ function NavBar({ view, setView, narrow, signedIn, pending }) {
   // Trustees get the submissions queue as a first-class tab, with a count of what's waiting.
   if (signedIn) items.push({ id: "queue", label: "Review", badge: pending });
   const active = view === "grantee-detail" ? "grantees" : view;
+  const governance = [
+    { id: "governance-agendas", label: "Agendas", hint: "What each meeting will cover" },
+    { id: "governance-minutes", label: "Minutes", hint: "What each meeting decided" },
+  ];
   return (
     <div style={{ background: TEAL, color: "#fff", position: "sticky", top: 0, zIndex: 50, boxShadow: "0 2px 8px rgba(0,0,0,0.12)" }}>
       <div style={{ maxWidth: 1140, margin: "0 auto", padding: narrow ? "0 16px" : "0 40px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
@@ -1015,6 +1115,7 @@ function NavBar({ view, setView, narrow, signedIn, pending }) {
               )}
             </button>
           ))}
+          <NavDropdown label="Governance" items={governance} active={active} onPick={setView} narrow={narrow} />
           <a href={DRIVE_URL} target="_blank" rel="noopener noreferrer" title="Open the Kendacar Google Drive" style={{
             display: "inline-flex", alignItems: "center", gap: 5, textDecoration: "none",
             color: "#BFE0DE", fontFamily: "'Nunito Sans', sans-serif", fontWeight: 400,
@@ -2016,7 +2117,9 @@ function ContributionsView({ narrow }) {
                       )}
                     </td>
                     <td style={{ padding: "10px 16px", fontWeight: 500 }}>{d.donor}</td>
-                    <td style={{ padding: "10px 16px", fontWeight: 700, color: TEAL }}>{fmt(d.amount)}</td>
+                    <td style={{ padding: "10px 16px" }}>
+                      <YearAmount row={d} gifts={giftsByYear[d.year] || []} />
+                    </td>
                     <td style={{ padding: "10px 16px", whiteSpace: "nowrap" }}>
                       {(giftsByYear[d.year] || []).length > 0 ? (
                         <button onClick={() => setOpenYear(openYear === d.year ? null : d.year)} style={{
@@ -2030,14 +2133,20 @@ function ContributionsView({ narrow }) {
                     {signedIn && <td style={{ padding: "10px 16px" }}>{d.id != null ? <MiniButton kind="edit" onClick={() => setEditId(d.id)}>Edit</MiniButton> : <span style={{ fontSize: 11, color: "#C8BBA8" }}>—</span>}</td>}
                   </tr>
                   {openYear === d.year && (giftsByYear[d.year] || []).map(g => {
-                    const itemized = (giftsByYear[d.year] || []).reduce((s, x) => s + x.amount, 0);
                     const isFirst = giftsByYear[d.year][0].id === g.id;
+                    const drift = d.giftTotal == null || d.ledgerAmount == null
+                      ? 0 : Math.round((d.giftTotal - d.ledgerAmount) * 100) / 100;
                     return (
                       <Fragment key={"g" + g.id}>
-                        {isFirst && itemized < d.amount && (
+                        {isFirst && drift !== 0 && (
                           <tr style={{ background: "#FBF4EC" }}>
                             <td colSpan={signedIn ? 5 : 4} style={{ padding: "8px 16px 4px 32px", fontSize: 11.5, color: "#9B8E80", fontFamily: FONT_BODY }}>
-                              {fmt(itemized)} of {fmt(d.amount)} itemized — the remainder of this year has no gift detail on record.
+                              {drift > 0
+                                ? "These gifts come to " + fmt(d.giftTotal) + ". The ledger has " + fmt(d.ledgerAmount)
+                                  + " typed in for " + d.year + ", entered before " + fmt(drift)
+                                  + " of later gifts arrived \u2014 the gifts are what the year now counts."
+                                : fmt(d.giftTotal) + " of " + fmt(d.ledgerAmount) + " itemised \u2014 the remaining "
+                                  + fmt(-drift) + " of this year has no gift detail on record."}
                             </td>
                           </tr>
                         )}
@@ -2791,6 +2900,135 @@ const subAction = danger => ({
   textDecoration: "underline", whiteSpace: "nowrap",
 });
 
+// A year's figure is the sum of its gifts, which is easy to doubt while the gifts
+// sit collapsed out of sight. Hovering the number — or tapping it, since a phone
+// has no hover — opens the arithmetic behind it: every gift, the running list
+// scrollable when a year has more than a handful, and the total they come to.
+function YearAmount({ row, gifts }) {
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(null);
+  const ref = useRef(null);
+  const panelRef = useRef(null);
+  const closeT = useRef(null);
+
+  const keep = () => clearTimeout(closeT.current);
+  // A little grace on the way out, so the pointer can cross the gap into the
+  // panel to scroll it without the panel vanishing en route.
+  const arm = () => { keep(); closeT.current = setTimeout(() => setOpen(false), 180); };
+
+  const show = () => {
+    keep();
+    const r = ref.current && ref.current.getBoundingClientRect();
+    if (!r) return;
+    const w = 330;
+    setAt({ left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), top: r.bottom + 4, width: w });
+    setOpen(true);
+  };
+
+  useEffect(() => () => clearTimeout(closeT.current), []);
+
+  useEffect(() => {
+    if (!open) return;
+    // The table scrolls inside its own box, so the panel is positioned against the
+    // viewport and has to be dismissed when anything moves underneath it — except
+    // the panel's own list, which is the one thing meant to scroll.
+    const onScroll = e => { if (panelRef.current && panelRef.current.contains(e.target)) return; setOpen(false); };
+    const onDown = e => {
+      if (panelRef.current && panelRef.current.contains(e.target)) return;
+      if (ref.current && ref.current.contains(e.target)) return;
+      setOpen(false);
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+      document.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [open]);
+
+  // Positive: the gifts have outrun the typed yearly figure. Negative: the year
+  // was bigger than the gifts anyone has itemised against it.
+  const drift = row.giftTotal == null || row.ledgerAmount == null
+    ? 0 : Math.round((row.giftTotal - row.ledgerAmount) * 100) / 100;
+  const ordered = gifts.slice().sort((a, b) => (a.giftDate < b.giftDate ? -1 : 1));
+
+  return (
+    <span ref={ref} onMouseEnter={show} onMouseLeave={arm} onClick={() => (open ? setOpen(false) : show())}
+      style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", fontWeight: 700, color: TEAL }}>
+      <span style={{ borderBottom: "1px dotted #9FC6C4" }}>{fmt(row.amount)}</span>
+      {drift !== 0 && (
+        <span title="The yearly figure typed into the ledger disagrees with the gifts on file"
+          style={{ color: CORAL, fontSize: 12, lineHeight: 1 }}>&#9679;</span>
+      )}
+      {open && at && createPortal(
+        <div ref={panelRef} onMouseEnter={keep} onMouseLeave={arm}
+          style={{
+            position: "fixed", left: at.left, top: at.top, width: at.width, zIndex: 60,
+            background: "#fff", border: "1px solid #E2D7C9", borderRadius: 10,
+            boxShadow: "0 10px 28px rgba(60,40,20,0.18)", paddingTop: 10, overflow: "hidden",
+            fontFamily: FONT_BODY, color: INK, cursor: "default", fontWeight: 400,
+          }}>
+          <div style={{ padding: "0 14px 8px", fontSize: 10.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "#9B8E80" }}>
+            {gifts.length ? gifts.length + " gift" + (gifts.length === 1 ? "" : "s") + " in " + row.year : row.year + " — total only"}
+          </div>
+          {gifts.length ? (
+            <>
+              <div style={{ maxHeight: 192, overflowY: "auto", borderTop: "1px solid #F3ECE3" }}>
+                {ordered.map(g => (
+                  <div key={g.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, padding: "7px 14px", borderBottom: "1px solid #F7F1EA" }}>
+                    <span style={{ fontSize: 12.5, color: "#5E6E6C" }}>
+                      {fmtCheckDate(g.giftDate)}
+                      <span style={{ display: "block", color: "#B2A697", fontSize: 11 }}>
+                        {g.giftType === "securities"
+                          ? (g.securities.length ? g.securities.map(x => x.quantity + " " + x.symbol).join(", ") : "securities")
+                          : "cash"}
+                      </span>
+                    </span>
+                    <strong style={{ whiteSpace: "nowrap", fontSize: 12.5 }}>{fmt(g.amount)}</strong>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 14px", background: "#FBF4EC", fontSize: 13 }}>
+                <span style={{ fontWeight: 700 }}>{drift < 0 ? "These gifts" : "Total"}</span>
+                <strong style={{ color: TEAL }}>{fmt(row.giftTotal == null ? row.amount : row.giftTotal)}</strong>
+              </div>
+            </>
+          ) : (
+            <div style={{ padding: "10px 14px 12px", borderTop: "1px solid #F3ECE3", fontSize: 12.5, color: "#7C8C8A", lineHeight: 1.45 }}>
+              No gift detail on record for this year — the ledger carries a yearly total of {fmt(row.amount)} and nothing behind it.
+            </div>
+          )}
+          {drift !== 0 && (
+            <div style={{ padding: "9px 14px", background: "#FDF3EE", borderTop: "1px solid #F3DFD4", fontSize: 11.5, color: "#8A5B43", lineHeight: 1.5 }}>
+              {drift > 0
+                ? fmt(row.ledgerAmount) + " was typed into the ledger for " + row.year + ", " + fmt(drift)
+                  + " short — it was entered before the later gifts arrived, so the gifts are what the year now counts."
+                : fmt(-drift) + " of " + row.year + " has no gift detail on record. The year\u2019s total of "
+                  + fmt(row.ledgerAmount) + " stands; only part of it is itemised above."}
+            </div>
+          )}
+        </div>, document.body)}
+    </span>
+  );
+}
+
+// Declared out here on purpose. Defined inside GiftReceiptFields, this was a new
+// component type on every render, so React discarded the fields and rebuilt them
+// after each keystroke — the cursor landed nowhere and only one letter at a time
+// could be typed. A component that wraps inputs has to keep a stable identity.
+function GiftFieldLabel({ label, hint, children }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ fontSize: 11, color: "#7C8C8A", fontFamily: FONT_BODY, marginBottom: 3 }}>
+        {label}{hint ? <span style={{ color: "#C8BBA8" }}> — {hint}</span> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 // The three fields the donor receipt needs, which the gift itself doesn't carry.
 // Recorded per gift rather than per donor, since a donor's address can change
 // between one year's gift and the next.
@@ -2816,31 +3054,22 @@ function GiftReceiptFields({ gift, onDone }) {
     } catch (e) { setErr(e.message); setBusy(false); }
   }
 
-  const L = ({ label, hint, children }) => (
-    <div style={{ marginBottom: 8 }}>
-      <div style={{ fontSize: 11, color: "#7C8C8A", fontFamily: FONT_BODY, marginBottom: 3 }}>
-        {label}{hint ? <span style={{ color: "#C8BBA8" }}> — {hint}</span> : null}
-      </div>
-      {children}
-    </div>
-  );
-
   return (
     <div style={{ background: "#F0FAFA", border: "1px solid #D6EDEC", borderRadius: 10, padding: "12px 14px", maxWidth: 440 }}>
       <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13.5, color: INK, marginBottom: 8 }}>
         Receipt details for this gift
       </div>
-      <L label="Addressed to" hint="e.g. Mr. &amp; Mrs. David P. Smith, Jr.">
+      <GiftFieldLabel label="Addressed to" hint="e.g. Mr. &amp; Mrs. David P. Smith, Jr.">
         <EdInput value={formal} onChange={setFormal} placeholder="Name on the envelope" />
-      </L>
-      <L label="Greeting" hint="goes after &ldquo;Dear&rdquo;">
+      </GiftFieldLabel>
+      <GiftFieldLabel label="Greeting" hint="goes after &ldquo;Dear&rdquo;">
         <EdInput value={greeting} onChange={setGreeting} placeholder="e.g. Mr. &amp; Mrs. Smith" />
-      </L>
-      <L label="Mailing address" hint="one line per line">
+      </GiftFieldLabel>
+      <GiftFieldLabel label="Mailing address" hint="one line per line">
         <textarea value={address} onChange={e => setAddress(e.target.value)} rows={3}
           placeholder={"161 Anchor Dr.\nVero Beach, FL   32963"}
           style={{ ...inputStyle, resize: "vertical", fontFamily: FONT_BODY }} />
-      </L>
+      </GiftFieldLabel>
       <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
         <MiniButton kind="save" onClick={save} disabled={busy}>{busy ? "…" : "Save"}</MiniButton>
         <MiniButton kind="cancel" onClick={onDone} disabled={busy}>Cancel</MiniButton>
@@ -5040,13 +5269,242 @@ function TxnRow({ r, narrow, first, readOnly, onSave }) {
   );
 }
 
+
+// =============================================================================
+//  GOVERNANCE — board meetings, their agendas and their minutes
+// =============================================================================
+
+const MEETING_KINDS = [
+  { id: "regular", label: "Regular" },
+  { id: "annual",  label: "Annual" },
+  { id: "special", label: "Special" },
+];
+const meetingLabel = m => m.title || (MEETING_KINDS.find(k => k.id === m.kind) || {}).label + " meeting";
+
+// A paper is either filed or it isn't, and a blank cell says so more clearly than
+// an empty space does — an agenda nobody has written yet is the thing worth seeing.
+function PaperLink({ url, what, onAdd }) {
+  if (url) {
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer" style={{
+        display: "inline-flex", alignItems: "center", gap: 5, color: TEAL,
+        fontWeight: 700, fontSize: 12.5, textDecoration: "none", fontFamily: FONT_BODY,
+      }}>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+          strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+        Open
+      </a>
+    );
+  }
+  return onAdd
+    ? <button onClick={onAdd} style={{ ...subAction(false), color: CORAL, fontWeight: 700 }}>add {what}</button>
+    : <span style={{ fontSize: 11.5, color: "#C8BBA8" }}>not filed</span>;
+}
+
+function MeetingEditRow({ row, onDone, onSaved }) {
+  const { session, setSession } = useAuth();
+  const [date, setDate] = useState(row?.meeting_date ?? todayISO());
+  const [title, setTitle] = useState(row?.title ?? "");
+  const [kind, setKind] = useState(row?.kind ?? "regular");
+  const [agenda, setAgenda] = useState(row?.agenda_url ?? "");
+  const [minutes, setMinutes] = useState(row?.minutes_url ?? "");
+  const [note, setNote] = useState(row?.note ?? "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  // A link that isn't a link will look fine in the box and fail in front of the
+  // whole board, so it is checked before it is stored.
+  const badLink = v => v.trim() && !/^https?:\/\//i.test(v.trim());
+
+  async function save() {
+    if (!date) { setErr("A meeting needs a date."); return; }
+    if (badLink(agenda) || badLink(minutes)) { setErr("Links need to start with https://"); return; }
+    setBusy(true); setErr("");
+    const payload = {
+      meeting_date: date, kind,
+      title: title.trim() || null,
+      agenda_url: agenda.trim() || null,
+      minutes_url: minutes.trim() || null,
+      note: note.trim() || null,
+    };
+    try {
+      if (row?.id != null) await authedWrite(session, setSession, "PATCH", "board_meetings?id=eq." + row.id, payload);
+      else await authedWrite(session, setSession, "POST", "board_meetings", payload);
+      await onSaved(); onDone();
+    } catch (e) { setErr(e.message); setBusy(false); }
+  }
+  async function remove() {
+    if (!window.confirm("Delete this meeting? The agenda and minutes themselves stay in Drive.")) return;
+    setBusy(true); setErr("");
+    try { await authedWrite(session, setSession, "DELETE", "board_meetings?id=eq." + row.id); await onSaved(); onDone(); }
+    catch (e) { setErr(e.message); setBusy(false); }
+  }
+
+  return (
+    <tr style={{ background: "#F0FAFA", borderBottom: "1px solid #EFE7DD" }}>
+      <td colSpan={5} style={{ padding: "14px 16px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10, marginBottom: 10 }}>
+          <GiftFieldLabel label="Meeting date">
+            <EdInput type="date" value={date} onChange={setDate} />
+          </GiftFieldLabel>
+          <GiftFieldLabel label="Kind">
+            <select value={kind} onChange={e => setKind(e.target.value)} style={{ ...inputStyle, fontFamily: FONT_BODY, cursor: "pointer" }}>
+              {MEETING_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
+            </select>
+          </GiftFieldLabel>
+          <GiftFieldLabel label="Title" hint="optional">
+            <EdInput value={title} onChange={setTitle} placeholder="e.g. Autumn grant cycle" />
+          </GiftFieldLabel>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+          <GiftFieldLabel label="Agenda link" hint="paste the Drive link">
+            <EdInput value={agenda} onChange={setAgenda} placeholder="https://docs.google.com/..." />
+          </GiftFieldLabel>
+          <GiftFieldLabel label="Minutes link" hint="paste the Drive link">
+            <EdInput value={minutes} onChange={setMinutes} placeholder="https://docs.google.com/..." />
+          </GiftFieldLabel>
+        </div>
+        <GiftFieldLabel label="Note" hint="optional">
+          <EdInput value={note} onChange={setNote} placeholder="Anything worth remembering about this meeting" />
+        </GiftFieldLabel>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <MiniButton kind="save" onClick={save} disabled={busy}>{busy ? "\u2026" : "Save"}</MiniButton>
+          <MiniButton kind="cancel" onClick={onDone} disabled={busy}>Cancel</MiniButton>
+          {row?.id != null && <MiniButton kind="delete" onClick={remove} disabled={busy}>Delete</MiniButton>}
+        </div>
+        {err && <div style={{ color: "#B5451B", fontSize: 11.5, marginTop: 6 }}>{err}</div>}
+      </td>
+    </tr>
+  );
+}
+
+// The two nav entries land here, on the same list of meetings, with the column
+// they asked for leading. Nothing is filtered away: a meeting whose minutes have
+// not been written is exactly the row worth looking at.
+function GovernanceView({ narrow, focus, setView }) {
+  const { session, setSession, signedIn } = useAuth();
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState("");
+  const [editId, setEditId] = useState(null);
+
+  const load = async () => {
+    try {
+      setRows(await authedGet(session, setSession, "board_meetings?select=id,meeting_date,title,kind,agenda_url,minutes_url,note&order=meeting_date.desc"));
+      setErr("");
+    } catch (e) { setErr(e.message); setRows([]); }
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  const minutesFirst = focus === "minutes";
+  const list = rows || [];
+  const missing = list.filter(m => (minutesFirst ? !m.minutes_url : !m.agenda_url));
+  const cols = minutesFirst ? ["Minutes", "Agenda"] : ["Agenda", "Minutes"];
+
+  return (
+    <div style={{ maxWidth: 1140, margin: "0 auto", padding: narrow ? "28px 16px" : "36px 40px" }}>
+      <SectionTitle
+        title="Governance"
+        sub={minutesFirst
+          ? "What each board meeting decided, and where the record of it lives."
+          : "What each board meeting is set to cover, and where the paper lives."} />
+
+      <div style={{ display: "flex", gap: 4, marginBottom: 20, background: "#FBF4EC", border: "1px solid " + LINE, borderRadius: 10, padding: 3, width: "fit-content" }}>
+        {[["governance-agendas", "Agendas"], ["governance-minutes", "Minutes"]].map(([id, lbl]) => {
+          const on = (id === "governance-minutes") === minutesFirst;
+          return (
+            <button key={id} onClick={() => setView(id)} style={{
+              border: "none", cursor: "pointer", borderRadius: 8, padding: "7px 16px",
+              fontFamily: FONT_BODY, fontSize: 13, fontWeight: 700,
+              background: on ? "#fff" : "transparent", color: on ? TEAL : "#7C8C8A",
+              boxShadow: on ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+            }}>{lbl}</button>
+          );
+        })}
+      </div>
+
+      {err && <div style={{ color: "#B5451B", fontSize: 13, marginBottom: 14 }}>{err}</div>}
+
+      <Card style={{ overflow: "hidden" }}>
+        <div style={{ padding: "16px 20px", borderBottom: "1px solid #F3ECE3", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 18 }}>Board Meetings</div>
+            {rows && (
+              <div style={{ fontSize: 12, color: missing.length ? CORAL : "#7C8C8A", marginTop: 3 }}>
+                {list.length === 0 ? "No meetings recorded yet."
+                  : missing.length === 0 ? "Every meeting has its " + cols[0].toLowerCase() + " on file."
+                  : missing.length + " of " + list.length + " meeting" + (list.length === 1 ? "" : "s") + " " + (missing.length === 1 ? "has" : "have") + " no " + cols[0].toLowerCase() + " filed."}
+              </div>
+            )}
+          </div>
+          {signedIn && (
+            <MiniButton kind="edit" onClick={() => setEditId(editId === "new" ? null : "new")}>
+              {editId === "new" ? "Close" : "+ Add meeting"}
+            </MiniButton>
+          )}
+        </div>
+
+        {rows === null ? (
+          <div style={{ padding: "28px 20px", color: "#7C8C8A", fontSize: 13 }}>Loading the board record\u2026</div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: signedIn ? 620 : 520 }}>
+              <thead>
+                <tr style={{ background: "#FFF8F2" }}>
+                  {["Date", "Meeting", cols[0], cols[1]].concat(signedIn ? ["Edit"] : []).map(h => (
+                    <th key={h} style={{ padding: "10px 16px", textAlign: "left", fontFamily: FONT_DISPLAY, fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: "#7C8C8A" }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {signedIn && editId === "new" && <MeetingEditRow row={null} onDone={() => setEditId(null)} onSaved={load} />}
+                {list.length === 0 && editId !== "new" && (
+                  <tr><td colSpan={signedIn ? 5 : 4} style={{ padding: "26px 16px", color: "#7C8C8A", fontSize: 13 }}>
+                    Nothing here yet.{signedIn ? " Add a meeting and paste the Drive links to its agenda and minutes." : " A trustee needs to add the first meeting."}
+                  </td></tr>
+                )}
+                {list.map((m, i) => editId === m.id ? (
+                  <MeetingEditRow key={"e" + m.id} row={m} onDone={() => setEditId(null)} onSaved={load} />
+                ) : (
+                  <tr key={m.id} style={{ borderBottom: "1px solid #F3ECE3", background: i % 2 === 0 ? "#fff" : "#FCF7F1" }}>
+                    <td style={{ padding: "10px 16px", color: "#5E6E6C", whiteSpace: "nowrap" }}>{fmtCheckDate(m.meeting_date)}</td>
+                    <td style={{ padding: "10px 16px" }}>
+                      <span style={{ fontWeight: 500 }}>{meetingLabel(m)}</span>
+                      {m.note && <span style={{ display: "block", fontSize: 11.5, color: "#9B8E80", marginTop: 2 }}>{m.note}</span>}
+                    </td>
+                    <td style={{ padding: "10px 16px" }}>
+                      <PaperLink url={minutesFirst ? m.minutes_url : m.agenda_url} what={cols[0].toLowerCase()}
+                        onAdd={signedIn ? () => setEditId(m.id) : null} />
+                    </td>
+                    <td style={{ padding: "10px 16px" }}>
+                      <PaperLink url={minutesFirst ? m.agenda_url : m.minutes_url} what={cols[1].toLowerCase()}
+                        onAdd={signedIn ? () => setEditId(m.id) : null} />
+                    </td>
+                    {signedIn && <td style={{ padding: "10px 16px" }}><MiniButton kind="edit" onClick={() => setEditId(m.id)}>Edit</MiniButton></td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <div style={{ fontSize: 11.5, color: "#9B8E80", marginTop: 14, fontFamily: FONT_BODY, lineHeight: 1.5 }}>
+        The agendas and minutes themselves stay in Google Drive \u2014 this page keeps the index, so nobody has to
+        go hunting through folders. Only signed-in family and advisors can see it.
+      </div>
+    </div>
+  );
+}
+
 const VIEW_PATHS = {
   pulse: "/", investments: "/investments", grants: "/grants", contributions: "/contributions",
   grantees: "/grantees", transactions: "/transactions", queue: "/review", "request-grant": "/recommend-grant", contribute: "/contribute", access: "/access",
+  "governance-agendas": "/governance/agendas", "governance-minutes": "/governance/minutes",
 };
 const VIEW_TITLES = {
   investments: "Investments", grants: "Grants Made", contributions: "Contributions", grantees: "Grantees", transactions: "Transactions",
   queue: "Review", "request-grant": "Recommend a Grant", contribute: "Make a Contribution", access: "Access",
+  "governance-agendas": "Agendas", "governance-minutes": "Minutes",
 };
 const LEGACY_HASHES = { "#request-grant": "request-grant", "#contribute": "contribute", "#review": "queue", "#queue": "queue" };
 const orgSlug = org => String(org || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -5057,6 +5515,7 @@ function routeFromLocation() {
   const parts = window.location.pathname.split("/").filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   if (parts[0] === "grantees" && parts[1]) return { view: "grantee-detail", slug: orgSlug(parts[1]) };
   if (parts[0] === "request-grant") return { view: "request-grant", slug: null };
+  if (parts[0] === "governance") return { view: parts[1] === "minutes" ? "governance-minutes" : "governance-agendas", slug: null };
   const view = Object.keys(VIEW_PATHS).find(v => VIEW_PATHS[v] === "/" + (parts[0] || ""));
   return { view: view || "pulse", slug: null };
 }
@@ -5224,6 +5683,8 @@ export default function App() {
             {current === "contributions"  && <ContributionsView narrow={narrow} />}
             {current === "grantees"       && <GranteesDirectory goGrantee={goGrantee} narrow={narrow} />}
             {current === "transactions"   && <TransactionsView narrow={narrow} />}
+            {(current === "governance-agendas" || current === "governance-minutes") &&
+              <GovernanceView narrow={narrow} focus={current === "governance-minutes" ? "minutes" : "agendas"} setView={nav} />}
             {current === "grantee-detail" && <GranteeDetail org={detailOrg} setView={nav} goGrantee={goGrantee} narrow={narrow} />}
             {current === "request-grant"  && <RequestGrantForm narrow={narrow} setView={nav} />}
             {current === "contribute"     && <ContributionForm narrow={narrow} setView={nav} />}
