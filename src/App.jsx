@@ -5363,11 +5363,11 @@ function GovYearEditRow({ row, years, onDone, onSaved }) {
           <GiftFieldLabel label="Year">
             <EdInput type="number" value={year} onChange={setYear} placeholder="2026" />
           </GiftFieldLabel>
-          <GiftFieldLabel label="Drive folder" hint="open that year\u2019s folder in Drive and copy the address bar">
+          <GiftFieldLabel label="Drive folder" hint="open that year’s folder in Drive and copy the address bar">
             <EdInput value={url} onChange={setUrl} placeholder="https://drive.google.com/drive/folders/..." />
           </GiftFieldLabel>
         </div>
-        <GiftFieldLabel label="Note" hint="optional \u2014 shows under the year in the menu">
+        <GiftFieldLabel label="Note" hint="optional — shows under the year in the menu">
           <EdInput value={note} onChange={setNote} placeholder="e.g. includes the annual meeting packet" />
         </GiftFieldLabel>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -5406,7 +5406,7 @@ function GovernanceView({ narrow }) {
     <div style={{ maxWidth: 1140, margin: "0 auto", padding: narrow ? "28px 16px" : "36px 40px" }}>
       <SectionTitle
         title="Governance"
-        sub="Which Drive folder each year\u2019s agendas and minutes live in." />
+        sub="Which Drive folder each year’s agendas and minutes live in." />
 
       {err && <div style={{ color: "#B5451B", fontSize: 13, marginBottom: 14 }}>{err}</div>}
 
@@ -5430,7 +5430,7 @@ function GovernanceView({ narrow }) {
         </div>
 
         {rows === null ? (
-          <div style={{ padding: "28px 20px", color: "#7C8C8A", fontSize: 13 }}>Loading\u2026</div>
+          <div style={{ padding: "28px 20px", color: "#7C8C8A", fontSize: 13 }}>Loading…</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: signedIn ? 560 : 440 }}>
@@ -5474,8 +5474,8 @@ function GovernanceView({ narrow }) {
       </Card>
 
       <div style={{ fontSize: 11.5, color: "#9B8E80", marginTop: 14, fontFamily: FONT_BODY, lineHeight: 1.5 }}>
-        A link only opens for someone Drive already lets in. If the family and the advisors can\u2019t open these
-        folders in Drive, they won\u2019t be able to open them from here either \u2014 share the folder once in Drive and
+        A link only opens for someone Drive already lets in. If the family and the advisors can’t open these
+        folders in Drive, they won’t be able to open them from here either — share the folder once in Drive and
         every document inside it is covered.
       </div>
     </div>
