@@ -5508,6 +5508,96 @@ function GovernanceView({ narrow }) {
   );
 }
 
+// =============================================================================
+//  VOTED — what a family member sees after clicking Approve / Discuss / Decline
+// =============================================================================
+
+// This page used to be built and served by the vote function itself. It cannot be
+// any more: Supabase's gateway now forces text/plain and nosniff on everything an
+// edge function returns, so a browser printed the HTML source instead of drawing
+// the page — which is exactly what Kendra saw. The vote is still recorded by the
+// function; it then sends the voter here, and the page is drawn by the site, which
+// is allowed to serve HTML. Everything shown comes from the query string, so this
+// page reads nothing and needs no sign-in: the person clicking has a link from
+// their email, not an account.
+const VOTED_SAID = {
+  approve: { label: "Approved", line: "Thank you \u2014 your approval is recorded.", tint: "#EAF7F2", edge: "#BFE0DE", ink: "#0E7A5F" },
+  discuss: { label: "Flagged for discussion", line: "Thank you \u2014 this grant is on hold until the family talks it over.", tint: "#FFF6E5", edge: SUN, ink: "#7A5B12" },
+  decline: { label: "Declined", line: "Thank you \u2014 your vote against is recorded.", tint: "#FDF1EC", edge: CORAL, ink: "#9A4B1E" },
+};
+const VOTED_TROUBLE = {
+  invalid: ["That voting link isn't valid", "It may have been replaced by a newer email. You can vote on the site instead."],
+  bad: ["That link didn't work", "Something about the link was incomplete. You can vote on the site instead."],
+  failed: ["Your vote wasn't recorded", "Something went wrong at our end. Please vote on the site instead."],
+};
+
+function VotedPage() {
+  const q = new URLSearchParams(window.location.search);
+  const trouble = VOTED_TROUBLE[q.get("e")];
+  const said = VOTED_SAID[q.get("c")] || VOTED_SAID.approve;
+  const isTest = q.get("test") === "1";
+  const org = q.get("org") || "this grant";
+  const amt = q.get("amt");
+  const counts = ["a", "d", "x", "o"].map(k => Number(q.get(k) || 0));
+  const haveTally = counts.some(n => n > 0);
+  const [approve, discuss, decline, waiting] = counts;
+
+  const card = {
+    background: "#fff", border: "1px solid " + LINE, borderRadius: 16,
+    padding: "30px 28px", maxWidth: 520, margin: "0 auto",
+  };
+  return (
+    <div style={{ background: PAPER, minHeight: "100vh", padding: "48px 18px", fontFamily: FONT_BODY, color: INK }}>
+      <div style={card}>
+        {trouble ? (
+          <>
+            <h1 style={{ fontFamily: FONT_DISPLAY, fontSize: 22, margin: "0 0 10px" }}>{trouble[0]}</h1>
+            <p style={{ fontSize: 15, lineHeight: 1.6, color: "#3a4a48", margin: 0 }}>{trouble[1]}</p>
+          </>
+        ) : (
+          <>
+            {isTest && (
+              <div style={{ background: "#FFF6E5", border: "2px solid " + SUN, borderRadius: 12, padding: "14px 16px", marginBottom: 20, color: "#7A5B12" }}>
+                <div style={{ fontSize: 12, letterSpacing: ".12em", textTransform: "uppercase", fontWeight: 800, marginBottom: 5 }}>Test ballot</div>
+                <div style={{ fontSize: 13.5, lineHeight: 1.55 }}>Nothing was recorded and nobody was notified. The real email works the same way, with your own link in place of this one.</div>
+              </div>
+            )}
+            <div style={{ display: "inline-block", background: said.tint, border: "1px solid " + said.edge, color: said.ink,
+              borderRadius: 20, padding: "3px 12px", fontSize: 12, fontWeight: 800, marginBottom: 12 }}>{said.label}</div>
+            <h1 style={{ fontFamily: FONT_DISPLAY, fontSize: 24, margin: "0 0 6px", lineHeight: 1.25 }}>
+              {org}{amt ? " · " + amt : ""}
+            </h1>
+            <p style={{ fontSize: 15, lineHeight: 1.6, color: "#3a4a48", margin: "0 0 18px" }}>
+              {said.line}{q.get("chg") === "1" ? " Your earlier answer was replaced." : ""}
+            </p>
+            {haveTally && (
+              <div style={{ background: PAPER, borderRadius: 10, padding: "12px 14px", fontSize: 13.5 }}>
+                {approve} approved · {discuss} for discussion · {decline} declined · {waiting} still to vote
+              </div>
+            )}
+            {discuss > 0 && (
+              <p style={{ fontSize: 13.5, color: "#7A5B12", background: "#FFF6E5", border: "1px solid " + SUN,
+                borderRadius: 10, padding: "11px 13px", margin: "14px 0 0" }}>
+                This grant is on hold until the family discusses it.
+              </p>
+            )}
+            <p style={{ fontSize: 13.5, color: "#9B8E80", margin: "18px 0 0" }}>
+              Changed your mind? Click a different button in the same email and it will replace this answer.
+            </p>
+          </>
+        )}
+        <div style={{ marginTop: 22 }}>
+          <a href="/review" style={{ background: TEAL, color: "#fff", padding: "11px 20px", borderRadius: 8,
+            textDecoration: "none", fontWeight: 700, fontSize: 14, display: "inline-block", fontFamily: FONT_BODY }}>Open Kendacar</a>
+        </div>
+      </div>
+      <div style={{ textAlign: "center", color: "#9B8E80", fontSize: 11, marginTop: 16 }}>
+        Kendacar Foundation · Confidential · For family use
+      </div>
+    </div>
+  );
+}
+
 const VIEW_PATHS = {
   pulse: "/", investments: "/investments", grants: "/grants", contributions: "/contributions",
   grantees: "/grantees", transactions: "/transactions", queue: "/review", "request-grant": "/recommend-grant", contribute: "/contribute", access: "/access",
@@ -5528,6 +5618,9 @@ function routeFromLocation() {
   if (parts[0] === "grantees" && parts[1]) return { view: "grantee-detail", slug: orgSlug(parts[1]) };
   if (parts[0] === "request-grant") return { view: "request-grant", slug: null };
   if (parts[0] === "governance") return { view: "governance", slug: null };
+  // Where the vote function sends a voter. No sign-in, so it is matched here
+  // and answered before anything that asks who you are.
+  if (parts[0] === "voted") return { view: "voted", slug: null };
   const view = Object.keys(VIEW_PATHS).find(v => VIEW_PATHS[v] === "/" + (parts[0] || ""));
   return { view: view || "pulse", slug: null };
 }
@@ -5648,6 +5741,10 @@ export default function App() {
   );
   const pill = { background: TEAL, color: "#fff", border: "none", borderRadius: 10, padding: "10px 18px", fontSize: 14, fontWeight: 700, fontFamily: FONT_BODY, cursor: "pointer" };
   const pillQuiet = { ...pill, background: "#fff", color: TEAL, border: "1.5px solid " + TEAL };
+
+  // Answered before the sign-in gate: a voter clicking from their email has a
+  // link, not an account, and must never be asked to sign in to see it worked.
+  if (view === "voted") return <VotedPage />;
 
   if (restoring || (session && role === null)) return shell(<NoticeScreen title="Signing you in…" />);
   if (!session) return shell(<WelcomePage narrow={narrow} />);
