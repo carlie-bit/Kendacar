@@ -4360,15 +4360,16 @@ function VotePanel({ req, votes, onChange }) {
   const state = VOTE_STATE[req.vote_state];
 
   async function send(resend) {
-    setBusy("send"); setErr("");
+    setBusy("send"); setErr(""); setOkMsg("");
     try {
       if (!resend) {
         await authedWrite(session, setSession, "PATCH", "grant_requests?id=eq." + req.id, { vote_note: note.trim() || null });
         await authedWrite(session, setSession, "POST", "rpc/open_grant_vote", { p_request_id: req.id });
       }
-      const out = await callFunction(session, setSession, "send-ballot", { request_id: req.id });
+      const out = await callFunction(session, setSession, "send-ballot", { request_id: req.id, resend: !!resend });
       setComposing(false);
       if (out.failed && out.failed.length) setErr("Sent to " + (out.sent || []).length + ". Couldn't reach: " + out.failed.join("; "));
+      else setOkMsg(sentLine(out));
       onChange();
     } catch (e) {
       setErr(String(e.message).includes("no_voters")
@@ -4376,6 +4377,26 @@ function VotePanel({ req, votes, onChange }) {
         : e.message);
     } finally { setBusy(""); }
   }
+  const sentLine = out => {
+    const n = (out.sent || []).length;
+    return n === 0 ? "Everyone on this ballot has already been emailed."
+      : "Sent to " + n + (n === 1 ? " person." : " people.");
+  };
+
+  // The access list grows. This pulls anyone newly given a ballot into a vote that
+  // is already running and emails only them — people who have already answered
+  // are left alone rather than being asked the same question twice.
+  async function sendNew() {
+    setBusy("send"); setErr(""); setOkMsg("");
+    try {
+      await authedWrite(session, setSession, "POST", "rpc/open_grant_vote", { p_request_id: req.id });
+      const out = await callFunction(session, setSession, "send-ballot", { request_id: req.id });
+      if (out.failed && out.failed.length) setErr("Sent to " + (out.sent || []).length + ". Couldn't reach: " + out.failed.join("; "));
+      else setOkMsg(sentLine(out));
+      onChange();
+    } catch (e) { setErr(e.message); } finally { setBusy(""); }
+  }
+
   // The same email, to the signed-in trustee alone, banner-marked as a test. Saves
   // the note first so the test shows the note the family would actually read.
   async function sendTest() {
@@ -4450,7 +4471,12 @@ function VotePanel({ req, votes, onChange }) {
         })}
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button onClick={() => send(true)} disabled={!!busy} style={subAction(false)}>{busy === "send" ? "Sending…" : "Resend ballots"}</button>
+        <button onClick={sendNew} disabled={!!busy} style={subAction(false)}
+          title="Adds anyone newly given a ballot, then emails only the people who have not had it yet">
+          {busy === "send" ? "Sending…" : "Send to anyone new"}</button>
+        <button onClick={() => send(true)} disabled={!!busy} style={subAction(false)}
+          title="Emails every voter again, including anyone who has already answered">
+          {busy === "send" ? "Sending…" : "Resend to everyone"}</button>
         <button onClick={sendTest} disabled={!!busy} style={subAction(false)}
           title="The same email, to you alone, marked as a test">{busy === "test" ? "Sending…" : "Test it on me"}</button>
         {req.vote_state === "hold" && <button onClick={() => setState("open")} disabled={busy === "open"} style={subAction(false)}>Discussed — reopen</button>}
