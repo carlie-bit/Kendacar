@@ -2829,7 +2829,15 @@ async function generateGrantLetter({ grant, note, signer }) {
   // The letterhead is centred, as it is on the letters these are modelled on.
   const C = t => new Paragraph({ children: [new TextRun(t || "")], alignment: AlignmentType.CENTER });
   const orgName = (note && note.displayName) || grant.org;
+  // The name is printed above the address, so an address whose own first line is
+  // the name again prints it twice. That happens because the name is how a
+  // grantee writes its address when it tells you where to send the check, and
+  // because that is what gets pasted in. Drop those leading lines rather than
+  // asking anyone to remember the difference; the field is the lines under the name.
+  const sameName = (a, b) => a.toLowerCase().replace(/[.,]/g, "").replace(/\s+/g, " ").trim()
+    === b.toLowerCase().replace(/[.,]/g, "").replace(/\s+/g, " ").trim();
   const addrLines = String((note && note.mailingAddress) || "").split("\n").map(l => l.trim()).filter(Boolean);
+  while (addrLines.length && sameName(addrLines[0], orgName)) addrLines.shift();
   // Fall back to the foundation's standing contact if this signer has none on file.
   const c = (signer.phone || signer.email) ? signer : SIGNERS[0];
   const reach = [c.phone, c.email].filter(Boolean).join(" or ");
